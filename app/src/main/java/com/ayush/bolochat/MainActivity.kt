@@ -83,8 +83,11 @@ private fun BoloChatScreen() {
     var output by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("Try a sample to check translation and voice.") }
     var loading by remember { mutableStateOf(false) }
+    var readerNotice by remember { mutableStateOf(prefs.getString(AppPreferences.KEY_LAST_READER_STATUS, "").orEmpty()) }
 
-    val voice = remember { HindiVoice(context) { names -> voiceOptions = names } }
+    val voice = remember { HindiVoice(context) { names -> voiceOptions = names } }.also {
+        it.setStatusListener { message -> status = message }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -95,6 +98,7 @@ private fun BoloChatScreen() {
                 incomingOnly = prefs.getBoolean(AppPreferences.KEY_INCOMING_ONLY, true)
                 allowListOnly = prefs.getBoolean(AppPreferences.KEY_ALLOW_LIST_ONLY, false)
                 allowedContacts = prefs.getString(AppPreferences.KEY_ALLOWED_CONTACTS, "").orEmpty()
+                readerNotice = prefs.getString(AppPreferences.KEY_LAST_READER_STATUS, "").orEmpty()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -129,6 +133,12 @@ private fun BoloChatScreen() {
             }
 
             StatusCard(serviceEnabled, autoRead, paused) { openAccessibilitySettings(context) }
+            if (readerNotice.isNotBlank()) {
+                ReaderNotice(readerNotice) {
+                    readerNotice = ""
+                    prefs.edit().remove(AppPreferences.KEY_LAST_READER_STATUS).apply()
+                }
+            }
 
             Card(colors = CardDefaults.cardColors(containerColor = Raised), shape = RoundedCornerShape(22.dp)) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
@@ -362,7 +372,30 @@ private fun BoloChatScreen() {
             }
 
             PrivacyNote()
-            Text("BOLOCHAT AI  •  PHASE 3  •  VERSION 0.3.0", color = Color(0xFF657487), fontSize = 10.sp, letterSpacing = 1.2.sp)
+            Text("BOLOCHAT AI  •  PHASE 4  •  VERSION 0.4.0", color = Color(0xFF657487), fontSize = 10.sp, letterSpacing = 1.2.sp)
+        }
+    }
+}
+
+
+@Composable
+private fun ReaderNotice(message: String, onDismiss: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF3A3022)),
+        shape = RoundedCornerShape(18.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Rounded.Info, null, tint = Amber)
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                Text("Reader status", color = Amber, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                Text(message, color = PrimaryText, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Rounded.Close, contentDescription = "Dismiss status", tint = SecondaryText)
+            }
         }
     }
 }
@@ -380,7 +413,7 @@ private fun Header() {
             Text("HINDI MESSAGE COMPANION", color = SecondaryText, fontSize = 9.sp, letterSpacing = 1.3.sp)
         }
         Surface(color = Color(0xFF263546), shape = CircleShape) {
-            Text("PHASE 3", color = MintSoft, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+            Text("PHASE 4", color = MintSoft, fontSize = 10.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
         }
     }

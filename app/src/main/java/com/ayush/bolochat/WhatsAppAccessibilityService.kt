@@ -1,8 +1,15 @@
 package com.ayush.bolochat
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -18,86 +25,139 @@ class WhatsAppAccessibilityService : AccessibilityService(),
     private var settings: SharedPreferences? = null
     private var translator: HindiTranslator? = null
     private var voice: HindiVoice? = null
-    private var previousVisible = emptySet<String>()
-    private var activeChatTitle: String? = null
-    private var hasBaseline = false
+    private val tracker = VisibleMessageTracker()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingScan: Runnable? = null
+    private var baselineOnlyPendingScan = false
+    private var screenLocked = false
+    private var receiverRegistered = false
     private var processing = false
     private var generation = 0L
-    private var lastEventAt = 0L
     private var wasInWhatsApp = false
     private val pending = ArrayDeque<String>()
-    private val recentlyQueued = LinkedHashMap<String, Long>()
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenLocked = true
+                    cancelPendingScan()
+                    tracker.resetBaseline()
+                    haltAndClearQueue()
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    screenLocked = false
+                    tracker.resetBaseline()
+                }
+            }
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        settings = AppPreferences.store(this).also { it.registerOnSharedPreferenceChangeListener(this) }
+        settings = AppPreferences.store(this).also {
+            it.registerOnSharedPreferenceChangeListener(this)
+        }
         translator = HindiTranslator()
-        voice = HindiVoice(applicationContext)
+        voice = HindiVoice(applicationContext).also {
+            it.setStatusListener(::recordReaderStatus)
+        }
         applyVoicePreferences()
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        registerReceiver(screenStateReceiver, filter)
+        receiverRegistered = true
+        screenLocked = !isDeviceInteractive()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val packageName = event.packageName?.toString()
 
-        // Observe package identity outside WhatsApp only to stop speech on app switch.
+        // Outside WhatsApp, package identity is observed only to stop speech and reset the reader.
         if (packageName != WHATSAPP_PACKAGE) {
             if (wasInWhatsApp) haltAndClearQueue()
             wasInWhatsApp = false
-            hasBaseline = false
-            activeChatTitle = null
+            tracker.resetBaseline()
+            cancelPendingScan()
             return
         }
         wasInWhatsApp = true
 
-        if (!isReadingActive()) {
+        if (!isReadingActive() || screenLocked || !isDeviceInteractive()) {
             haltAndClearQueue()
-            hasBaseline = false
+            tracker.resetBaseline()
             return
         }
 
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastEventAt < EVENT_THROTTLE_MS) return
-        lastEventAt = now
+        // Debounce bursts instead of dropping events inside a fixed throttle window. The scan
+        // reads the latest visible tree after WhatsApp has finished updating its UI.
+        scheduleScan(event.eventType)
+    }
+
+    private fun scheduleScan(eventType: Int) {
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
+        ) {
+            baselineOnlyPendingScan = true
+        }
+
+        pendingScan?.let(mainHandler::removeCallbacks)
+        val task = Runnable {
+            pendingScan = null
+            val baselineOnly = baselineOnlyPendingScan
+            baselineOnlyPendingScan = false
+            scanCurrentChat(baselineOnly)
+        }
+        pendingScan = task
+        mainHandler.postDelayed(task, SCAN_DEBOUNCE_MS)
+    }
+
+    private fun cancelPendingScan() {
+        pendingScan?.let(mainHandler::removeCallbacks)
+        pendingScan = null
+        baselineOnlyPendingScan = false
+    }
+
+    private fun scanCurrentChat(baselineOnly: Boolean) {
+        if (!isReadingActive() || screenLocked || !isDeviceInteractive()) {
+            haltAndClearQueue()
+            tracker.resetBaseline()
+            return
+        }
 
         val root = rootInActiveWindow ?: return
         if (!isChatScreen(root)) {
             haltAndClearQueue()
-            hasBaseline = false
-            activeChatTitle = null
+            tracker.resetBaseline()
             return
         }
 
         val title = extractChatTitle(root)
+        val messages = collectVisibleMessages(root)
+        val update = tracker.observe(
+            chatTitle = title,
+            visibleMessages = messages,
+            nowMillis = SystemClock.elapsedRealtime(),
+            baselineOnly = baselineOnly,
+            allowed = isAllowedChat(title)
+        )
+
+        if (update.chatChanged) haltAndClearQueue()
         if (!isAllowedChat(title)) {
             haltAndClearQueue()
-            activeChatTitle = title
-            previousVisible = collectVisibleMessages(root)
-            hasBaseline = true
             return
         }
 
-        val current = collectVisibleMessages(root)
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            !hasBaseline || title != activeChatTitle
-        ) {
-            if (title != activeChatTitle) haltAndClearQueue()
-            activeChatTitle = title
-            previousVisible = current
-            hasBaseline = true
-            return
+        var dropped = 0
+        update.newMessages.forEach { message ->
+            if (pending.size < MAX_PENDING) pending.addLast(message) else dropped++
         }
-
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            // Back-scrolling through old messages only updates the baseline.
-            previousVisible = current
-            return
-        }
-
-        val newlyVisible = current.filter { it !in previousVisible }
-        previousVisible = current
-        newlyVisible.forEach { message ->
-            if (rememberNewMessage(message, title, now) && pending.size < MAX_PENDING) pending.addLast(message)
+        if (dropped > 0) {
+            recordReaderStatus("The reading queue was full. Some newly visible messages were skipped.")
         }
         processNext()
     }
@@ -106,6 +166,11 @@ class WhatsAppAccessibilityService : AccessibilityService(),
         val prefs = settings ?: return false
         return prefs.getBoolean(AppPreferences.KEY_AUTO_READ, false) &&
             !prefs.getBoolean(AppPreferences.KEY_PAUSED, false)
+    }
+
+    private fun isDeviceInteractive(): Boolean {
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        return powerManager?.isInteractive ?: true
     }
 
     private fun isAllowedChat(title: String?): Boolean {
@@ -160,7 +225,7 @@ class WhatsAppAccessibilityService : AccessibilityService(),
         return find(root, 0)
     }
 
-    private fun collectVisibleMessages(root: AccessibilityNodeInfo): Set<String> {
+    private fun collectVisibleMessages(root: AccessibilityNodeInfo): List<String> {
         val found = LinkedHashMap<String, Int>()
         val screenWidth = resources.displayMetrics.widthPixels
         val screenHeight = resources.displayMetrics.heightPixels
@@ -186,7 +251,7 @@ class WhatsAppAccessibilityService : AccessibilityService(),
             }
         }
         visit(root, 0)
-        return found.entries.sortedBy { it.value }.map { it.key }.toSet()
+        return found.entries.sortedBy { it.value }.map { it.key }
     }
 
     private fun isPossibleMessage(text: String): Boolean {
@@ -202,33 +267,43 @@ class WhatsAppAccessibilityService : AccessibilityService(),
         return ignored.none { text.equals(it, ignoreCase = true) }
     }
 
-    private fun rememberNewMessage(message: String, chatTitle: String?, now: Long): Boolean {
-        val key = ContactMatcher.normalize((chatTitle.orEmpty()) + "|" + message)
-        recentlyQueued.entries.removeAll { now - it.value > DEDUPE_WINDOW_MS }
-        if (recentlyQueued.containsKey(key)) return false
-        recentlyQueued[key] = now
-        while (recentlyQueued.size > MAX_DEDUPE_ITEMS) recentlyQueued.remove(recentlyQueued.entries.first().key)
-        return true
-    }
-
     private fun processNext() {
-        if (processing || pending.isEmpty() || !isReadingActive()) return
+        if (processing || pending.isEmpty() || !isReadingActive() ||
+            screenLocked || !isDeviceInteractive()
+        ) return
+
         val message = pending.removeFirst()
+        val activeTranslator = translator
+        val prefs = settings
+        if (activeTranslator == null || prefs == null) {
+            recordReaderStatus("The translation service is not ready. Reopen BoloChat AI and try again.")
+            return
+        }
+
         processing = true
         val requestGeneration = generation
-        val prefs = settings ?: run { processing = false; return }
         val targetLanguage = prefs.getString(AppPreferences.KEY_TARGET_LANGUAGE, "hi") ?: "hi"
-        translator?.translate(message, targetLanguage,
+        activeTranslator.translate(
+            message,
+            targetLanguage,
             success = { translated ->
-                if (requestGeneration == generation && isReadingActive()) voice?.speak(translated)
+                // An old ML Kit callback must never unlock or advance a newer queue generation.
+                if (requestGeneration != generation) return@translate
+                if (isReadingActive() && !screenLocked && isDeviceInteractive()) {
+                    if (voice?.speak(translated) == true) {
+                        clearReaderStatus()
+                    }
+                }
                 processing = false
                 processNext()
             },
-            failure = {
+            failure = { error ->
+                if (requestGeneration != generation) return@translate
+                recordReaderStatus(error)
                 processing = false
                 processNext()
             }
-        ) ?: run { processing = false }
+        )
     }
 
     private fun applyVoicePreferences() {
@@ -237,6 +312,14 @@ class WhatsAppAccessibilityService : AccessibilityService(),
         voice?.setPitch(prefs.getFloat(AppPreferences.KEY_PITCH, 1f))
         voice?.setLanguage(prefs.getString(AppPreferences.KEY_TARGET_LANGUAGE, "hi") ?: "hi")
         voice?.setVoiceName(prefs.getString(AppPreferences.KEY_VOICE_NAME, "") ?: "")
+    }
+
+    private fun recordReaderStatus(message: String) {
+        settings?.edit()?.putString(AppPreferences.KEY_LAST_READER_STATUS, message)?.apply()
+    }
+
+    private fun clearReaderStatus() {
+        settings?.edit()?.remove(AppPreferences.KEY_LAST_READER_STATUS)?.apply()
     }
 
     private fun haltAndClearQueue() {
@@ -250,23 +333,36 @@ class WhatsAppAccessibilityService : AccessibilityService(),
         when (key) {
             AppPreferences.KEY_AUTO_READ, AppPreferences.KEY_PAUSED -> {
                 if (!isReadingActive()) haltAndClearQueue()
+                tracker.resetBaseline()
             }
             AppPreferences.KEY_INCOMING_ONLY,
             AppPreferences.KEY_ALLOW_LIST_ONLY,
             AppPreferences.KEY_ALLOWED_CONTACTS -> {
                 haltAndClearQueue()
-                hasBaseline = false
+                tracker.resetBaseline()
+            }
+            AppPreferences.KEY_TARGET_LANGUAGE -> {
+                haltAndClearQueue()
+                applyVoicePreferences()
             }
             AppPreferences.KEY_RATE,
             AppPreferences.KEY_PITCH,
-            AppPreferences.KEY_TARGET_LANGUAGE,
             AppPreferences.KEY_VOICE_NAME -> applyVoicePreferences()
         }
     }
 
-    override fun onInterrupt() = haltAndClearQueue()
+    override fun onInterrupt() {
+        cancelPendingScan()
+        tracker.resetBaseline()
+        haltAndClearQueue()
+    }
 
     override fun onDestroy() {
+        cancelPendingScan()
+        if (receiverRegistered) {
+            unregisterReceiver(screenStateReceiver)
+            receiverRegistered = false
+        }
         settings?.unregisterOnSharedPreferenceChangeListener(this)
         haltAndClearQueue()
         voice?.close()
@@ -278,9 +374,7 @@ class WhatsAppAccessibilityService : AccessibilityService(),
 
     companion object {
         private const val WHATSAPP_PACKAGE = "com.whatsapp"
-        private const val EVENT_THROTTLE_MS = 250L
-        private const val DEDUPE_WINDOW_MS = 10_000L
-        private const val MAX_DEDUPE_ITEMS = 300
+        private const val SCAN_DEBOUNCE_MS = 140L
         private const val MAX_PENDING = 25
         private const val MAX_TREE_DEPTH = 28
         private const val MAX_CANDIDATES = 250

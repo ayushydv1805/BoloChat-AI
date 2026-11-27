@@ -15,6 +15,7 @@ object AppPreferences {
     const val KEY_INCOMING_ONLY = "incoming_only"
     const val KEY_ALLOW_LIST_ONLY = "allow_list_only"
     const val KEY_ALLOWED_CONTACTS = "allowed_contacts"
+    const val KEY_LAST_READER_STATUS = "last_reader_status"
 
     fun store(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

@@ -1,7 +1,7 @@
 package com.ayush.bolochat
 
-import com.google.mlkit.nl.languageid.LanguageIdentification
 import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.nl.languageid.LanguageIdentification
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
@@ -12,15 +12,10 @@ class HindiTranslator {
 
     fun translate(text: String, targetLanguageTag: String, success: (String) -> Unit, failure: (String) -> Unit) {
         val clean = text.trim()
-        if (clean.isBlank()) {
-            failure("Enter a message first.")
-            return
-        }
+        if (clean.isBlank()) { failure("Message is empty."); return }
         val target = TranslateLanguage.fromLanguageTag(targetLanguageTag)
-        if (target == null) {
-            failure("This output language is not supported.")
-            return
-        }
+        if (target == null) { failure("This output language is not supported."); return }
+
         identifier.identifyLanguage(clean)
             .addOnSuccessListener { sourceTag ->
                 if (sourceTag == "und") {
@@ -29,32 +24,25 @@ class HindiTranslator {
                 }
                 val source = TranslateLanguage.fromLanguageTag(sourceTag)
                 if (source == null) {
-                    failure("This source language is not supported by the translation engine.")
+                    failure("This source language is not supported.")
                     return@addOnSuccessListener
                 }
-                if (source == target) {
-                    success(clean)
-                    return@addOnSuccessListener
-                }
-                val options = TranslatorOptions.Builder()
-                    .setSourceLanguage(source)
-                    .setTargetLanguage(target)
-                    .build()
-                val client = Translation.getClient(options)
+                if (source == target) { success(clean); return@addOnSuccessListener }
+
+                val client = Translation.getClient(
+                    TranslatorOptions.Builder().setSourceLanguage(source).setTargetLanguage(target).build()
+                )
                 client.downloadModelIfNeeded(DownloadConditions.Builder().build())
                     .addOnSuccessListener {
                         client.translate(clean)
-                            .addOnSuccessListener { translated ->
-                                success(translated)
-                                client.close()
-                            }
+                            .addOnSuccessListener { translated -> success(translated); client.close() }
                             .addOnFailureListener { error ->
                                 failure(error.localizedMessage ?: "Translation failed.")
                                 client.close()
                             }
                     }
                     .addOnFailureListener { error ->
-                        failure(error.localizedMessage ?: "Could not download the language model. Check internet.")
+                        failure(error.localizedMessage ?: "Could not download the translation model.")
                         client.close()
                     }
             }

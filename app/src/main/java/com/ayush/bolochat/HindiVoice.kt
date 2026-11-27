@@ -5,10 +5,9 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import java.util.Locale
 
-/** Controls Android's installed TTS voices, language, speed, and pitch. */
+/** Controls installed Android TTS voices, language, speed, pitch, and speech cancellation. */
 class HindiVoice(context: Context, private val onVoicesChanged: (List<String>) -> Unit = {}) :
     TextToSpeech.OnInitListener {
-
     private val appContext = context.applicationContext
     private var engine: TextToSpeech? = null
     private var pendingText: String? = null
@@ -62,10 +61,8 @@ class HindiVoice(context: Context, private val onVoicesChanged: (List<String>) -
             .map { it.name }
     }
 
-    private fun outputLocale(): Locale = when (languageTag) {
-        "en" -> Locale("en", "IN")
-        else -> Locale("hi", "IN")
-    }
+    private fun outputLocale(): Locale =
+        if (languageTag == "en") Locale("en", "IN") else Locale("hi", "IN")
 
     private fun applyLanguageAndVoice() {
         val tts = engine ?: return
@@ -73,16 +70,13 @@ class HindiVoice(context: Context, private val onVoicesChanged: (List<String>) -
         ready = result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED
         tts.setSpeechRate(speechRate)
         tts.setPitch(speechPitch)
-        val matchingVoices = tts.voices.orEmpty().filter { it.locale.language == outputLocale().language }
-        matchingVoices.firstOrNull { it.name == selectedVoiceName }?.let { tts.voice = it }
-        onVoicesChanged(matchingVoices.map { it.name })
+        val matching = tts.voices.orEmpty().filter { it.locale.language == outputLocale().language }
+        matching.firstOrNull { it.name == selectedVoiceName }?.let { tts.voice = it }
+        onVoicesChanged(matching.map { it.name })
     }
 
     fun speak(text: String) {
-        if (!ready) {
-            pendingText = text
-            return
-        }
+        if (!ready) { pendingText = text; return }
         engine?.speak(text, TextToSpeech.QUEUE_ADD, null, "bolo-${System.nanoTime()}")
     }
 

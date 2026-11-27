@@ -70,6 +70,8 @@ private fun BoloChatScreen() {
     var autoRead by remember { mutableStateOf(prefs.getBoolean(AppPreferences.KEY_AUTO_READ, false)) }
     var paused by remember { mutableStateOf(prefs.getBoolean(AppPreferences.KEY_PAUSED, false)) }
     var incomingOnly by remember { mutableStateOf(prefs.getBoolean(AppPreferences.KEY_INCOMING_ONLY, true)) }
+    var allowListOnly by remember { mutableStateOf(prefs.getBoolean(AppPreferences.KEY_ALLOW_LIST_ONLY, false)) }
+    var allowedContacts by remember { mutableStateOf(prefs.getString(AppPreferences.KEY_ALLOWED_CONTACTS, "").orEmpty()) }
     var targetLanguage by remember { mutableStateOf(prefs.getString(AppPreferences.KEY_TARGET_LANGUAGE, "hi") ?: "hi") }
     var rate by remember { mutableFloatStateOf(prefs.getFloat(AppPreferences.KEY_RATE, 1f)) }
     var pitch by remember { mutableFloatStateOf(prefs.getFloat(AppPreferences.KEY_PITCH, 1f)) }
@@ -90,6 +92,9 @@ private fun BoloChatScreen() {
                 serviceEnabled = AppPreferences.isReaderEnabled(context)
                 autoRead = prefs.getBoolean(AppPreferences.KEY_AUTO_READ, false)
                 paused = prefs.getBoolean(AppPreferences.KEY_PAUSED, false)
+                incomingOnly = prefs.getBoolean(AppPreferences.KEY_INCOMING_ONLY, true)
+                allowListOnly = prefs.getBoolean(AppPreferences.KEY_ALLOW_LIST_ONLY, false)
+                allowedContacts = prefs.getString(AppPreferences.KEY_ALLOWED_CONTACTS, "").orEmpty()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -104,6 +109,7 @@ private fun BoloChatScreen() {
     LaunchedEffect(selectedVoice) { voice.setVoiceName(selectedVoice) }
 
     val languageName = if (targetLanguage == "hi") "Hindi" else "English"
+    val allowedCount = ContactMatcher.parseAllowedNames(allowedContacts).size
 
     Box(Modifier.fillMaxSize().background(
         Brush.verticalGradient(listOf(Color(0xFF101D2D), Ink, Color(0xFF080D15)))
@@ -118,7 +124,7 @@ private fun BoloChatScreen() {
             Header()
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("Your chats. Your language.", color = PrimaryText, fontSize = 27.sp, fontWeight = FontWeight.Bold, lineHeight = 33.sp)
-                Text("Translate newly appearing WhatsApp messages and hear them in your selected language.",
+                Text("Choose which WhatsApp chats BoloChat may read, then tune how messages sound.",
                     color = SecondaryText, fontSize = 14.sp, lineHeight = 21.sp)
             }
 
@@ -174,9 +180,55 @@ private fun BoloChatScreen() {
             }
 
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF172838)), shape = RoundedCornerShape(22.dp)) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SectionHeading(Icons.Rounded.ContactPage, "Contact-specific reading")
+                    SettingSwitch(
+                        title = "Only read selected chats",
+                        detail = "When enabled, chats not in your list are ignored. Unknown chat titles are blocked.",
+                        checked = allowListOnly,
+                        enabled = autoRead,
+                        onCheckedChange = {
+                            allowListOnly = it
+                            prefs.edit().putBoolean(AppPreferences.KEY_ALLOW_LIST_ONLY, it).apply()
+                        }
+                    )
+                    if (allowListOnly) {
+                        OutlinedTextField(
+                            value = allowedContacts,
+                            onValueChange = {
+                                allowedContacts = it
+                                prefs.edit().putString(AppPreferences.KEY_ALLOWED_CONTACTS, it).apply()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 3,
+                            maxLines = 6,
+                            label = { Text("Allowed contact / group names") },
+                            placeholder = { Text("Mummy\nRahul\nCollege Group") },
+                            supportingText = { Text("$allowedCount names · one per line, or separated by commas") },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = PrimaryText,
+                                unfocusedTextColor = PrimaryText,
+                                focusedBorderColor = Mint,
+                                unfocusedBorderColor = Color(0xFF40505F),
+                                cursorColor = Mint
+                            )
+                        )
+                        Text(
+                            "Names must match the WhatsApp chat header exactly. If BoloChat cannot identify the title, it will not read that chat.",
+                            color = Amber, fontSize = 11.sp, lineHeight = 16.sp
+                        )
+                    } else {
+                        Text("Allow-list is off. Automatic reading can run in any detected WhatsApp chat.",
+                            color = SecondaryText, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF172838)), shape = RoundedCornerShape(22.dp)) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(13.dp)) {
                     SectionHeading(Icons.Rounded.Translate, "Translation language")
-                    Text("Choose what BoloChat should speak. The source language is detected automatically.",
+                    Text("The source language is detected automatically. Choose the language BoloChat should speak.",
                         color = SecondaryText, fontSize = 12.sp, lineHeight = 18.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         FilterChip(selected = targetLanguage == "hi", onClick = {
@@ -192,7 +244,7 @@ private fun BoloChatScreen() {
                                 .putString(AppPreferences.KEY_VOICE_NAME, "").apply()
                         }, label = { Text("English") })
                     }
-                    Text("Hindi and English output are enabled in this build using the selected on-device translation engine.",
+                    Text("Hindi and English output are enabled in this build.",
                         color = SecondaryText, fontSize = 11.sp, lineHeight = 16.sp)
                 }
             }
@@ -256,7 +308,7 @@ private fun BoloChatScreen() {
             Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF152A32)), shape = RoundedCornerShape(22.dp)) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SectionHeading(Icons.Rounded.AutoAwesome, "Translation test")
-                    Text("Test a message before using WhatsApp. First-time translation may download a language model.",
+                    Text("Try a message before using WhatsApp. First-time translation may download a language model.",
                         color = SecondaryText, fontSize = 12.sp, lineHeight = 18.sp)
                     OutlinedTextField(
                         value = input,
@@ -310,7 +362,7 @@ private fun BoloChatScreen() {
             }
 
             PrivacyNote()
-            Text("BOLOCHAT AI  •  PHASE 2  •  VERSION 0.2.0", color = Color(0xFF657487), fontSize = 10.sp, letterSpacing = 1.2.sp)
+            Text("BOLOCHAT AI  •  PHASE 3  •  VERSION 0.3.0", color = Color(0xFF657487), fontSize = 10.sp, letterSpacing = 1.2.sp)
         }
     }
 }
@@ -319,14 +371,16 @@ private fun BoloChatScreen() {
 private fun Header() {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Surface(color = Color(0xFF1B3D3A), shape = RoundedCornerShape(16.dp), modifier = Modifier.size(48.dp)) {
-            Box(contentAlignment = Alignment.Center) { Icon(Icons.Rounded.ChatBubble, null, tint = Mint, modifier = Modifier.size(25.dp)) }
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.ChatBubble, null, tint = Mint, modifier = Modifier.size(25.dp))
+            }
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text("BoloChat AI", color = PrimaryText, fontSize = 19.sp, fontWeight = FontWeight.Bold)
             Text("HINDI MESSAGE COMPANION", color = SecondaryText, fontSize = 9.sp, letterSpacing = 1.3.sp)
         }
         Surface(color = Color(0xFF263546), shape = CircleShape) {
-            Text("PHASE 2", color = MintSoft, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+            Text("PHASE 3", color = MintSoft, fontSize = 10.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
         }
     }
@@ -430,7 +484,7 @@ private fun PrivacyNote() {
         Icon(Icons.Rounded.Shield, null, tint = MintSoft, modifier = Modifier.size(18.dp))
         Column(Modifier.padding(start = 10.dp)) {
             Text("Privacy-first processing", color = MintSoft, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Text("Only WhatsApp's visible message text is inspected. Other apps are not read; foreground app changes are observed only to stop queued speech. Translation runs on-device after the language model is installed.",
+            Text("Only visible WhatsApp chat text is inspected. Contact allow-list matching fails closed if the chat title cannot be identified. Other app window text is not inspected.",
                 color = SecondaryText, fontSize = 11.sp, lineHeight = 17.sp)
         }
     }

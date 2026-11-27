@@ -13,18 +13,21 @@ object AppPreferences {
     const val KEY_TARGET_LANGUAGE = "target_language"
     const val KEY_VOICE_NAME = "voice_name"
     const val KEY_INCOMING_ONLY = "incoming_only"
+    const val KEY_ALLOW_LIST_ONLY = "allow_list_only"
+    const val KEY_ALLOWED_CONTACTS = "allowed_contacts"
 
     fun store(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun isReaderEnabled(context: Context): Boolean {
         val enabled = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ).orEmpty()
         val expected = ComponentName(context, WhatsAppAccessibilityService::class.java)
         val components = enabled.split(':').mapNotNull { ComponentName.unflattenFromString(it) }
-        val master = Settings.Secure.getInt(context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1
+        val master = Settings.Secure.getInt(
+            context.contentResolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0
+        ) == 1
         return master && components.any { it == expected }
     }
 }

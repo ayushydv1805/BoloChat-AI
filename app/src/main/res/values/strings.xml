@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">BoloChat AI</string>
     <string name="accessibility_service_label">BoloChat AI — WhatsApp reader</string>
-    <string name="accessibility_service_description">With your explicit permission, BoloChat reads newly appearing, visible message text in WhatsApp and speaks a Hindi translation. Text is processed on this device.</string>
+    <string name="accessibility_service_description">BoloChat observes foreground app changes to stop reading outside WhatsApp. It inspects visible text only while WhatsApp is open and automatic reading is enabled.</string>
 </resources>
